@@ -43,7 +43,7 @@ commands from the repository root:
 
 ```bash
 (cd switchbot-dashboard/switchbot-frontend && npm ci && VITE_API_URL= npm run build)
-ln -s "$(pwd)/switchbot-dashboard/switchbot-frontend/dist" switchbot-dashboard/switchbot-backend/static
+ln -sfn "$(pwd)/switchbot-dashboard/switchbot-frontend/dist" switchbot-dashboard/switchbot-backend/static
 ```
 
 **Important:** The static directory check in `main.py` happens at module import time (`STATIC_DIR = Path(__file__).resolve().parent.parent / "static"`). If you create the symlink after starting the server, you must restart the server.
