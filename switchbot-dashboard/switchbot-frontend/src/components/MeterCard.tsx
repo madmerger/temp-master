@@ -70,7 +70,7 @@ function TemperatureChart({ deviceId, timeScale, lastRefresh, dark }: HistoryPro
             name="Temperature (C)"
             stroke={palette.temperature}
             strokeWidth={2}
-            dot={{ r: 3, fill: palette.temperature }}
+            dot={history.entries.length <= 100 ? { r: 3, fill: palette.temperature } : false}
             activeDot={{ r: 5, fill: palette.activeDot }}
             isAnimationActive={false}
           />
