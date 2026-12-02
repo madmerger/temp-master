@@ -25,5 +25,5 @@ export const DISPLAY_NAMES: Readonly<Record<string, string>> = {
 };
 
 export function getDisplayName(deviceName: string) {
-  return Object.hasOwn(DISPLAY_NAMES, deviceName) ? DISPLAY_NAMES[deviceName] : deviceName;
+  return Object.prototype.hasOwnProperty.call(DISPLAY_NAMES, deviceName) ? DISPLAY_NAMES[deviceName] : deviceName;
 }

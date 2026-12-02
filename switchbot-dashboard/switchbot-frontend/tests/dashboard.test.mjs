@@ -82,4 +82,5 @@ test('chart formatting and aliases retain the legacy labels', () => {
   assert.equal(Object.keys(DISPLAY_NAMES).length, 23);
   assert.equal(getDisplayName('Bedroom Meter'), '第1蒸留塔 (T-101)');
   assert.equal(getDisplayName('Unknown Meter'), 'Unknown Meter');
+  assert.equal(getDisplayName('constructor'), 'constructor');
 });
