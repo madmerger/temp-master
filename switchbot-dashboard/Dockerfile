@@ -1,5 +1,5 @@
 # Build and run backend (serves frontend static files)
-FROM python:3.12-slim
+FROM python:3.12-slim-bookworm
 WORKDIR /app
 
 # Install poetry
@@ -14,8 +14,12 @@ RUN poetry config virtualenvs.create true && \
 # Copy backend application code
 COPY switchbot-backend/app/ ./app/
 
-# Copy frontend to root: served at /
-COPY switchbot-frontend/ ./static/
+COPY --from=node:22-bookworm-slim /usr/local/bin/node /usr/local/bin/node
+COPY --from=node:22-bookworm-slim /usr/local/lib/node_modules/npm/ /usr/local/lib/node_modules/npm/
+COPY switchbot-frontend/ /frontend/
+RUN node /usr/local/lib/node_modules/npm/bin/npm-cli.js --prefix /frontend ci && \
+    node /usr/local/lib/node_modules/npm/bin/npm-cli.js --prefix /frontend run build && \
+    mv /frontend/dist ./static && rm -rf /frontend /root/.npm
 
 EXPOSE 8000
 

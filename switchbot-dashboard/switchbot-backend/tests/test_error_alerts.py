@@ -165,3 +165,17 @@ class TestBackupEndpoint:
 
         assert response.status_code == 404
         assert response.json()["detail"] == "Database file not found"
+
+    async def test_download_creates_missing_backup_directory(self, monkeypatch, tmp_path):
+        backup_dir = tmp_path / "backups"
+        monkeypatch.setattr(main_module, "DB_PATH", str(tmp_path / "app.db"))
+        monkeypatch.setattr(main_module, "BACKUP_DIR", str(backup_dir))
+        await main_module.init_database()
+
+        response = TestClient(app).get("/api/backup")
+
+        assert response.status_code == 200
+        assert response.headers["content-disposition"].startswith('attachment; filename="switchbot_backup_')
+        assert response.content.startswith(b"SQLite format 3\x00")
+        assert backup_dir.is_dir()
+        assert not list(backup_dir.iterdir())

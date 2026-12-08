@@ -827,6 +827,7 @@ async def backup_database():
     """Download a consistent snapshot of the SQLite database."""
     if not os.path.exists(DB_PATH):
         raise HTTPException(status_code=404, detail="Database file not found")
+    os.makedirs(BACKUP_DIR, exist_ok=True)
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     filename = f"switchbot_backup_{timestamp}.db"
     snapshot_path = os.path.join(BACKUP_DIR, filename)

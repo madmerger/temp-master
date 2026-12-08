@@ -1,2 +1,3 @@
-switchbot-frontend/*
-!switchbot-frontend/index.html
+switchbot-frontend/node_modules
+switchbot-frontend/dist
+switchbot-frontend/.env*
