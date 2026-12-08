@@ -82,6 +82,23 @@ describe('API client', () => {
     await expect(result).rejects.toHaveProperty('name', 'AbortError')
   })
 
+  it('combines caller and superseding cancellation when AbortSignal.any is unavailable', async () => {
+    vi.stubGlobal('AbortSignal', Object.defineProperty(class extends AbortSignal {}, 'any', { value: undefined }))
+    fetchMock.mockImplementation(async (_input, init) => new Promise((_resolve, reject) => {
+      const signal = init?.signal
+      signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
+    }))
+    const api = createApiClient()
+    const caller = new AbortController()
+    const outdated = api.fetchHistory('device', 'day', caller.signal)
+    const current = api.fetchHistory('device', 'week', caller.signal)
+
+    await expect(outdated).rejects.toHaveProperty('name', 'AbortError')
+    const reason = new Error('caller cancelled')
+    caller.abort(reason)
+    await expect(current).rejects.toBe(reason)
+  })
+
   it('downloads backup data from the same origin and keeps the file name', async () => {
     fetchMock.mockResolvedValueOnce(new Response('backup data', {
       headers: { 'Content-Disposition': 'attachment; filename="backup.db"' },
