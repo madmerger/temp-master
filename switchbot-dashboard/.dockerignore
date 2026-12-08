@@ -1,3 +1,5 @@
 switchbot-frontend/node_modules
 switchbot-frontend/dist
 switchbot-frontend/.env*
+switchbot-frontend/playwright-report
+switchbot-frontend/test-results

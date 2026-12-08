@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
-    branches: [main, devin/task-17-react-scaffold-ci]
+    branches: [main, devin/task-17-react-scaffold-ci, devin/task-18-react-feature-parity-dark-mode]
 
 jobs:
   backend:
@@ -77,5 +77,8 @@ jobs:
       - name: Run tests
         run: npm test
 
-      - name: Build
-        run: npm run build
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Build and run browser tests
+        run: npm run test:e2e
