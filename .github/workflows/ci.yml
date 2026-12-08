@@ -82,3 +82,21 @@ jobs:
 
       - name: Build and run browser tests
         run: npm run test:e2e
+
+      - name: Smoke-test Docker image
+        working-directory: switchbot-dashboard
+        run: |
+          docker build -t temp-master-ci .
+          docker run -d --name temp-master-ci -p 127.0.0.1:8000:8000 temp-master-ci
+          trap 'docker logs temp-master-ci; docker rm -f temp-master-ci' EXIT
+
+          base=http://127.0.0.1:8000
+          index=$(curl -fsS --retry 15 --retry-delay 1 --retry-all-errors --max-time 5 "$base/")
+          script=$(sed -n 's/.*src="\(\/assets\/[^"]*\.js\)".*/\1/p' <<< "$index")
+          test -n "$script"
+          content_type=$(curl -fsS -o /dev/null -w '%{content_type}' "$base$script")
+          case "$content_type" in
+            text/javascript*|application/javascript*) ;;
+            *) echo "Expected JavaScript for $script; got $content_type" >&2; exit 1 ;;
+          esac
+          curl -fsS "$base/api/status" | jq -e 'has("meters_count")'
