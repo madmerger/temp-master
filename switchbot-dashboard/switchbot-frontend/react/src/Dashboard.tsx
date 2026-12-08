@@ -43,11 +43,9 @@ function MeterCard({ meter, stale = false, children }: {
 
 export function Dashboard() {
   const { theme, toggleTheme } = useTheme()
-  const { snapshot, error, reload } = useDashboard()
+  const { snapshot, error, refresh, refreshing, refreshError } = useDashboard()
   const [timeScale, setTimeScale] = useState<TimeScale>('day')
-  const [refreshing, setRefreshing] = useState(false)
   const [downloading, setDownloading] = useState(false)
-  const [refreshError, setRefreshError] = useState<unknown>()
   const [backupError, setBackupError] = useState<unknown>()
   const pollRateLimit = rateLimitMessage(error)
   const refreshRateLimit = rateLimitMessage(refreshError)
@@ -61,19 +59,6 @@ export function Dashboard() {
   for (const meter of snapshot?.meters ?? []) {
     const group = isStaleMeter(meter, snapshot?.refreshedAt.getTime()) ? stale : active
     group.push(meter)
-  }
-
-  async function refresh() {
-    setRefreshing(true)
-    setRefreshError(undefined)
-    try {
-      await api.triggerRefresh()
-    } catch (error) {
-      setRefreshError(error)
-    } finally {
-      await reload(true)
-      setRefreshing(false)
-    }
   }
 
   async function download() {

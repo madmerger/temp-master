@@ -151,15 +151,28 @@ it('shows the upstream backoff, preserves existing meters on an HTTP 429, and re
   expect(container.querySelector('[role="status"]')).toBeNull()
 })
 
-it('handles a throttled manual refresh without retrying the POST', async () => {
+it('keeps a throttled manual refresh warning only until the next successful poll', async () => {
   await renderDashboard()
   fetchMock.mockResolvedValueOnce(Response.json({ detail: 'Slow down' }, { status: 429 }))
   const refreshButton = container.querySelector<HTMLButtonElement>('button.primary')!
   await act(async () => refreshButton.click())
   expect(container.querySelector('[role="status"]')?.textContent).toContain('Refresh was rate limited')
   expect(requestCount('/api/meters/refresh')).toBe(1)
-  expect(requestCount('/api/meters')).toBe(2)
+  expect(requestCount('/api/meters')).toBe(1)
   expect(refreshButton.disabled).toBe(false)
+
+  fetchMock.mockRejectedValueOnce(new Error('network unavailable'))
+  await act(async () => vi.advanceTimersByTimeAsync(30_000))
+  expect(container.querySelector('[role="status"]')?.textContent).toContain('Refresh was rate limited')
+
+  limited = true
+  await act(async () => vi.advanceTimersByTimeAsync(30_000))
+  expect(container.querySelector('[role="status"]')?.textContent).toContain('SwitchBot API rate limit reached')
+
+  limited = false
+  await act(async () => vi.advanceTimersByTimeAsync(30_000))
+  expect(container.querySelector('[role="status"]')).toBeNull()
+  expect(requestCount('/api/meters/refresh')).toBe(1)
 })
 
 it('saves the downloaded backup with its server-provided name', async () => {

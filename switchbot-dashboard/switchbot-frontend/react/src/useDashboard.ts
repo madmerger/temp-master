@@ -30,6 +30,8 @@ export function rateLimitMessage(error: unknown): string | null {
 export function useDashboard() {
   const [snapshot, setSnapshot] = useState<Snapshot>()
   const [error, setError] = useState<unknown>()
+  const [refreshError, setRefreshError] = useState<unknown>()
+  const [refreshing, setRefreshing] = useState(false)
   const request = useRef<AbortController | null>(null)
 
   const reload = useCallback((replacePending = false) => {
@@ -46,6 +48,7 @@ export function useDashboard() {
         if (!signal.aborted) {
           setSnapshot({ meters: meters.meters, status, refreshedAt: new Date() })
           setError(undefined)
+          setRefreshError((previous: unknown) => rateLimitMessage(previous) ? undefined : previous)
         }
       })
       .catch((error: unknown) => {
@@ -67,5 +70,21 @@ export function useDashboard() {
     }
   }, [reload])
 
-  return { snapshot, error, reload }
+  async function refresh() {
+    setRefreshing(true)
+    setRefreshError(undefined)
+    try {
+      try {
+        await api.triggerRefresh()
+      } catch (error) {
+        setRefreshError(error)
+        if (rateLimitMessage(error)) return
+      }
+      await reload(true)
+    } finally {
+      setRefreshing(false)
+    }
+  }
+
+  return { snapshot, error, refresh, refreshing, refreshError }
 }
