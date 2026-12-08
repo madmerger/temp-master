@@ -17,8 +17,9 @@ COPY switchbot-backend/app/ ./app/
 COPY --from=node:22-bookworm-slim /usr/local/bin/node /usr/local/bin/node
 COPY --from=node:22-bookworm-slim /usr/local/lib/node_modules/npm/ /usr/local/lib/node_modules/npm/
 COPY switchbot-frontend/ /frontend/
+ARG VITE_API_URL=https://snakeroom.fly.dev
 RUN node /usr/local/lib/node_modules/npm/bin/npm-cli.js --prefix /frontend ci && \
-    node /usr/local/lib/node_modules/npm/bin/npm-cli.js --prefix /frontend run build && \
+    VITE_API_URL="$VITE_API_URL" node /usr/local/lib/node_modules/npm/bin/npm-cli.js --prefix /frontend run build && \
     mv /frontend/dist ./static && rm -rf /frontend /root/.npm
 
 EXPOSE 8000
