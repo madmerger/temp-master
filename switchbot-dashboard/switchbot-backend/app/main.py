@@ -827,6 +827,7 @@ async def backup_database():
     """Download a consistent snapshot of the SQLite database."""
     if not os.path.exists(DB_PATH):
         raise HTTPException(status_code=404, detail="Database file not found")
+    os.makedirs(BACKUP_DIR, exist_ok=True)
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     filename = f"switchbot_backup_{timestamp}.db"
     snapshot_path = os.path.join(BACKUP_DIR, filename)
@@ -836,11 +837,15 @@ async def backup_database():
                         background=BackgroundTask(os.remove, snapshot_path))
 
 
-# Serve frontend static files if the static directory exists.
-# Layout under static/:
-#   index.html              -> frontend served at "/"
-STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
-if STATIC_DIR.is_dir():
+def find_static_dir(backend_dir: Path) -> Path | None:
+    for directory in (backend_dir / "static", backend_dir.parent / "switchbot-frontend" / "dist"):
+        if (directory / "index.html").is_file():
+            return directory
+    return None
+
+
+STATIC_DIR = find_static_dir(Path(__file__).resolve().parent.parent)
+if STATIC_DIR is not None:
     @app.get("/{full_path:path}")
     async def serve_spa(request: Request, full_path: str):
         """Serve the frontend at root."""

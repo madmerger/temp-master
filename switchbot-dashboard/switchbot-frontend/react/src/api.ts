@@ -63,12 +63,23 @@ export function createApiClient(apiUrl = import.meta.env.VITE_API_URL) {
       const controller = new AbortController()
       pendingHistory.set(deviceId, controller)
 
+      const abortFromCaller = () => controller.abort(signal?.reason)
+      let requestSignal = controller.signal
+      if (signal) {
+        if (typeof AbortSignal.any === 'function') {
+          requestSignal = AbortSignal.any([controller.signal, signal])
+        } else {
+          signal.addEventListener('abort', abortFromCaller, { once: true })
+        }
+      }
+
       try {
         return await fetchJson(
           `/api/meters/${encodeURIComponent(deviceId)}/history?time_scale=${timeScale}`,
-          { signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal },
+          { signal: requestSignal },
         )
       } finally {
+        signal?.removeEventListener('abort', abortFromCaller)
         if (pendingHistory.get(deviceId) === controller) pendingHistory.delete(deviceId)
       }
     },
