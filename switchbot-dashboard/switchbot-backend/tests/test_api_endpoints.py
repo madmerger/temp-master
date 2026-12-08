@@ -12,6 +12,7 @@ from app.main import (
     TimeScale,
     app,
     data_store,
+    find_static_dir,
     init_database,
     save_reading_to_db,
 )
@@ -20,6 +21,24 @@ from app.main import (
 @pytest.fixture
 def client(reset_data_store) -> TestClient:
     return TestClient(app)
+
+
+def test_static_dir_prefers_packaged_files_and_falls_back_to_local_build(tmp_path):
+    backend_dir = tmp_path / "switchbot-backend"
+    backend_dir.mkdir()
+    dist_dir = tmp_path / "switchbot-frontend" / "dist"
+    dist_dir.mkdir(parents=True)
+    static_dir = backend_dir / "static"
+    static_dir.symlink_to(dist_dir.parent, target_is_directory=True)
+
+    assert find_static_dir(backend_dir) is None
+    (dist_dir / "index.html").touch()
+    assert find_static_dir(backend_dir) == dist_dir
+
+    static_dir.unlink()
+    static_dir.mkdir()
+    (static_dir / "index.html").touch()
+    assert find_static_dir(backend_dir) == static_dir
 
 
 class TestHealthzEndpoint:

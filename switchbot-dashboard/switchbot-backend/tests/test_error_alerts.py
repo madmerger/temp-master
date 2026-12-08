@@ -3,6 +3,7 @@ import time
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 import app.alerts as alerts_module
@@ -17,9 +18,16 @@ def reset_alerts():
     alerts_module.reset_alert_state()
 
 
-@app.get("/api/test-raise-500")
-async def raise_test_error():
-    raise RuntimeError("boom")
+@pytest.fixture
+def error_app():
+    test_app = FastAPI()
+    test_app.middleware("http")(main_module.request_middleware)
+
+    @test_app.get("/api/test-raise-500")
+    async def raise_test_error():
+        raise RuntimeError("boom")
+
+    return test_app
 
 
 class FakeSlackResponse:
@@ -61,8 +69,8 @@ def slack_env(monkeypatch):
 
 
 class TestRequestMiddleware:
-    def test_unhandled_error_returns_500_json_with_request_id(self, reset_data_store):
-        client = TestClient(app, raise_server_exceptions=False)
+    def test_unhandled_error_returns_500_json_with_request_id(self, error_app):
+        client = TestClient(error_app, raise_server_exceptions=False)
         response = client.get("/api/test-raise-500")
 
         assert response.status_code == 500
@@ -77,9 +85,9 @@ class TestRequestMiddleware:
         assert response.status_code == 200
         assert response.headers["X-Request-ID"]
 
-    def test_5xx_triggers_error_alert(self, reset_data_store):
+    def test_5xx_triggers_error_alert(self, error_app):
         mock_alert = AsyncMock(return_value=True)
-        client = TestClient(app, raise_server_exceptions=False)
+        client = TestClient(error_app, raise_server_exceptions=False)
         with patch.object(main_module, "post_error_alert", mock_alert):
             response = client.get("/api/test-raise-500")
             for _ in range(100):
