@@ -175,6 +175,27 @@ it('keeps a throttled manual refresh warning only until the next successful poll
   expect(requestCount('/api/meters/refresh')).toBe(1)
 })
 
+it('shows and clears the status backoff after a successful manual refresh', async () => {
+  await renderDashboard()
+  expect(container.querySelector('[role="status"]')).toBeNull()
+  fetchMock.mockImplementationOnce(async () => {
+    limited = true
+    return Response.json({ status: 'ok', message: 'Data collection triggered', meters_count: 2 })
+  })
+
+  const refreshButton = container.querySelector<HTMLButtonElement>('button.primary')!
+  await act(async () => refreshButton.click())
+  expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('/api/meters/refresh'), expect.objectContaining({ method: 'POST' }))
+  expect(requestCount('/api/status')).toBe(2)
+  expect(container.querySelector('[role="status"]')?.textContent).toContain('SwitchBot API rate limit reached. Retry in 67 seconds.')
+  expect(container.querySelector('[role="alert"]')).toBeNull()
+  expect(refreshButton.disabled).toBe(false)
+
+  limited = false
+  await act(async () => vi.advanceTimersByTimeAsync(30_000))
+  expect(container.querySelector('[role="status"]')).toBeNull()
+})
+
 it('saves the downloaded backup with its server-provided name', async () => {
   await renderDashboard()
   const createObjectURL = vi.fn(() => 'blob:backup')
