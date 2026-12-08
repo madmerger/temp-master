@@ -99,7 +99,7 @@ From `switchbot-dashboard/`:
 
 ```bash
 docker build -t temp-master .
-docker run --rm -p 8000:8000 -v temp-master-data:/data temp-master
+docker run --rm -p 127.0.0.1:8000:8000 -v temp-master-data:/data temp-master
 ```
 
 Open http://localhost:8000 for the React dashboard and check
