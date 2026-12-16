@@ -1,6 +1,8 @@
+import logging
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import httpx
 import pytest
 from fastapi import HTTPException
 
@@ -59,6 +61,46 @@ class TestCollectData:
                 assert data_store.devices["device-001"].current_temperature == 25.5
                 assert data_store.devices["device-001"].current_humidity == 60
                 assert data_store.devices["device-001"].battery == 85
+        finally:
+            main_module.DB_PATH = original_db_path
+
+    async def test_collect_data_continues_after_unexpected_device_error(
+        self, reset_data_store, temp_db_path, caplog
+    ):
+        original_db_path = main_module.DB_PATH
+        main_module.DB_PATH = temp_db_path
+
+        try:
+            await init_database()
+            data_store.devices["device-001"] = MeterDevice(
+                device_id="device-001",
+                device_name="Meter 1",
+                device_type="Meter",
+            )
+            data_store.devices["device-002"] = MeterDevice(
+                device_id="device-002",
+                device_name="Meter 2",
+                device_type="Meter",
+            )
+            data_store.history["device-001"] = []
+            data_store.history["device-002"] = []
+
+            async def mock_fetch_status(device_id):
+                if device_id == "device-001":
+                    raise httpx.InvalidURL("bad")
+                return {"temperature": 25.5, "humidity": 60, "battery": 85}
+
+            caplog.set_level(logging.ERROR, logger="temp_master")
+            with patch.object(main_module, "SWITCHBOT_TOKEN", "test-token"), \
+                 patch.object(main_module, "SWITCHBOT_SECRET", "test-secret"), \
+                 patch("app.main.fetch_devices", new_callable=AsyncMock) as mock_fetch_devices, \
+                 patch("app.main.fetch_device_status", side_effect=mock_fetch_status):
+                mock_fetch_devices.return_value = []
+
+                await collect_data()
+
+            assert data_store.devices["device-002"].current_temperature == 25.5
+            assert "Unexpected error collecting device_id='device-001'" in caplog.text
         finally:
             main_module.DB_PATH = original_db_path
 
