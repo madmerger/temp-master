@@ -3,23 +3,26 @@ import base64
 import hashlib
 import hmac
 import logging
+import math
 import os
 import time
+import urllib.parse
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Optional
+from typing import Any, Optional
 
 import aiosqlite
 import httpx
 from dotenv import load_dotenv
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, ValidationError, field_validator
 from starlette.background import BackgroundTask
 
 from app.alerts import post_error_alert
@@ -38,12 +41,17 @@ DB_PATH = os.getenv("DB_PATH", "/data/app.db" if os.path.exists("/data") else "a
 SWITCHBOT_API_BASE = "https://api.switch-bot.com/v1.1"
 SWITCHBOT_TOKEN = os.getenv("SWITCHBOT_TOKEN", "")
 SWITCHBOT_SECRET = os.getenv("SWITCHBOT_SECRET", "")
+IMPORT_API_TOKEN = os.getenv("IMPORT_API_TOKEN", "")
+IMPORT_MAX_BODY_BYTES = int(os.getenv("IMPORT_MAX_BODY_BYTES", str(8 * 1024 * 1024)))
 
 DATA_COLLECTION_INTERVAL = 3600
 RATE_LIMIT_BACKOFF_BASE = 60
 MAX_BACKOFF = 600
 
 METER_DEVICE_TYPES = ["Meter", "MeterPlus", "WoIOSensor", "Meter Plus (JP)", "Meter Pro", "Meter Pro CO2", "Hub 2"]
+DEVICE_ID_PATTERN = r"^[A-Za-z0-9_-]{1,64}$"
+MAX_IMPORT_DEVICES = 200
+MAX_IMPORT_READINGS_PER_DEVICE = 20000
 
 
 class TimeScale(str, Enum):
@@ -499,7 +507,8 @@ async def fetch_devices() -> list[MeterDevice]:
 
 
 async def fetch_device_status(device_id: str) -> dict:
-    response = await call_switchbot_api(f"/devices/{device_id}/status", device_id=device_id)
+    path_device_id = urllib.parse.quote(device_id, safe="")
+    response = await call_switchbot_api(f"/devices/{path_device_id}/status", device_id=device_id)
     
     if response.get("statusCode") != 100:
         raise HTTPException(
@@ -560,11 +569,14 @@ async def collect_data():
             except HTTPException as e:
                 if e.status_code == 429:
                     break
+                logger.warning("Failed to collect device_id=%r status=%s", device_id, e.status_code)
+            except Exception:
+                logger.exception("Unexpected error collecting device_id=%r", device_id)
                     
-    except HTTPException:
-        pass
+    except HTTPException as e:
+        logger.warning("Data collection failed status=%s", e.status_code)
     except Exception:
-        pass
+        logger.exception("Data collection failed")
 
 
 async def background_collector():
@@ -752,32 +764,91 @@ async def get_latency_stats_endpoint(
     return stats
 
 
-class ImportReadingData(BaseModel):
-    timestamp: str
-    temperature: float
-    humidity: int
-    battery: Optional[int] = None
+class ImportTimestampModel(BaseModel):
+    @field_validator("timestamp", "last_updated", mode="before", check_fields=False)
+    @classmethod
+    def parse_import_datetime(cls, value: Any) -> Any:
+        if value is None or isinstance(value, datetime):
+            return value
+        if isinstance(value, str):
+            return datetime.fromisoformat(value.replace("Z", "+00:00"))
+        raise ValueError("must be an ISO 8601 string")
 
 
-class ImportDeviceData(BaseModel):
-    device_id: str
-    device_name: str
-    device_type: str
-    hub_device_id: Optional[str] = None
-    current_temperature: Optional[float] = None
-    current_humidity: Optional[int] = None
-    battery: Optional[int] = None
-    last_updated: Optional[str] = None
-    readings: list[ImportReadingData] = []
+class ImportReadingData(ImportTimestampModel):
+    timestamp: datetime
+    temperature: float = Field(allow_inf_nan=False, ge=-100, le=150)
+    humidity: int = Field(ge=0, le=100)
+    battery: Optional[int] = Field(default=None, ge=0, le=100)
+
+
+class ImportDeviceData(ImportTimestampModel):
+    device_id: str = Field(pattern=DEVICE_ID_PATTERN)
+    device_name: str = Field(min_length=1, max_length=100)
+    device_type: str = Field(min_length=1, max_length=50)
+    hub_device_id: Optional[str] = Field(default=None, pattern=DEVICE_ID_PATTERN)
+    current_temperature: Optional[float] = Field(default=None, allow_inf_nan=False, ge=-100, le=150)
+    current_humidity: Optional[int] = Field(default=None, ge=0, le=100)
+    battery: Optional[int] = Field(default=None, ge=0, le=100)
+    last_updated: Optional[datetime] = None
+    readings: list[ImportReadingData] = Field(default_factory=list, max_length=MAX_IMPORT_READINGS_PER_DEVICE)
 
 
 class ImportData(BaseModel):
-    devices: list[ImportDeviceData]
+    devices: list[ImportDeviceData] = Field(max_length=MAX_IMPORT_DEVICES)
 
 
-@app.post("/api/import")
-async def import_data(data: ImportData):
+def require_import_token(authorization: Optional[str] = Header(default=None)) -> None:
+    if not IMPORT_API_TOKEN:
+        raise HTTPException(status_code=503, detail="Import is disabled")
+
+    parts = authorization.split() if authorization else []
+    if len(parts) != 2 or parts[0].lower() != "bearer":
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or missing import token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    provided = parts[1]
+    if not hmac.compare_digest(provided.encode(), IMPORT_API_TOKEN.encode()):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or missing import token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+
+@app.post("/api/import", dependencies=[Depends(require_import_token)])
+async def import_data(request: Request):
     """Import historical data from another backend instance."""
+    content_length = request.headers.get("content-length")
+    if content_length is not None:
+        try:
+            content_length_bytes = int(content_length)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid Content-Length")
+        if content_length_bytes < 0:
+            raise HTTPException(status_code=400, detail="Invalid Content-Length")
+        if content_length_bytes > IMPORT_MAX_BODY_BYTES:
+            raise HTTPException(status_code=413, detail="Request body too large")
+
+    body = bytearray()
+    async for chunk in request.stream():
+        body.extend(chunk)
+        if len(body) > IMPORT_MAX_BODY_BYTES:
+            raise HTTPException(status_code=413, detail="Request body too large")
+
+    try:
+        data = ImportData.model_validate_json(body)
+    except ValidationError as e:
+        errors = e.errors(include_url=False)
+        for error in errors:
+            input_value = error.get("input")
+            if isinstance(input_value, float) and not math.isfinite(input_value):
+                error.pop("input", None)
+        raise RequestValidationError(errors)
+
     imported_devices = 0
     imported_readings = 0
     
@@ -791,7 +862,7 @@ async def import_data(data: ImportData):
             current_temperature=device_data.current_temperature,
             current_humidity=device_data.current_humidity,
             battery=device_data.battery,
-            last_updated=datetime.fromisoformat(device_data.last_updated.replace('Z', '+00:00')) if device_data.last_updated else None,
+            last_updated=device_data.last_updated,
         )
         
         data_store.devices[device.device_id] = device
@@ -804,7 +875,7 @@ async def import_data(data: ImportData):
         # Import readings
         for reading_data in device_data.readings:
             reading = MeterReading(
-                timestamp=datetime.fromisoformat(reading_data.timestamp.replace('Z', '+00:00')),
+                timestamp=reading_data.timestamp,
                 temperature=reading_data.temperature,
                 humidity=reading_data.humidity,
                 battery=reading_data.battery,

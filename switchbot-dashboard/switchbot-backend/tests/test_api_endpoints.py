@@ -1,3 +1,4 @@
+import json
 import time
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
@@ -20,6 +21,25 @@ from app.main import (
 @pytest.fixture
 def client(reset_data_store) -> TestClient:
     return TestClient(app)
+
+
+@pytest.fixture
+def import_token_headers():
+    with patch.object(main_module, "IMPORT_API_TOKEN", "test-import-token"):
+        yield {"Authorization": "Bearer test-import-token"}
+
+
+def valid_import_payload(device_id="device-001"):
+    return {
+        "devices": [
+            {
+                "device_id": device_id,
+                "device_name": "Imported Meter",
+                "device_type": "Meter",
+                "readings": [],
+            }
+        ]
+    }
 
 
 class TestHealthzEndpoint:
@@ -350,7 +370,7 @@ class TestGetStatusEndpoint:
 
 
 class TestImportDataEndpoint:
-    async def test_import_data_creates_devices(self, client, reset_data_store, temp_db_path):
+    async def test_import_data_creates_devices(self, client, import_token_headers, reset_data_store, temp_db_path):
         original_db_path = main_module.DB_PATH
         main_module.DB_PATH = temp_db_path
         
@@ -372,7 +392,7 @@ class TestImportDataEndpoint:
                 ]
             }
             
-            response = client.post("/api/import", json=import_data)
+            response = client.post("/api/import", json=import_data, headers=import_token_headers)
             
             assert response.status_code == 200
             data = response.json()
@@ -385,7 +405,7 @@ class TestImportDataEndpoint:
         finally:
             main_module.DB_PATH = original_db_path
 
-    async def test_import_data_creates_readings(self, client, reset_data_store, temp_db_path):
+    async def test_import_data_creates_readings(self, client, import_token_headers, reset_data_store, temp_db_path):
         original_db_path = main_module.DB_PATH
         main_module.DB_PATH = temp_db_path
         
@@ -416,7 +436,7 @@ class TestImportDataEndpoint:
                 ]
             }
             
-            response = client.post("/api/import", json=import_data)
+            response = client.post("/api/import", json=import_data, headers=import_token_headers)
             
             assert response.status_code == 200
             data = response.json()
@@ -425,7 +445,7 @@ class TestImportDataEndpoint:
         finally:
             main_module.DB_PATH = original_db_path
 
-    async def test_import_data_multiple_devices(self, client, reset_data_store, temp_db_path):
+    async def test_import_data_multiple_devices(self, client, import_token_headers, reset_data_store, temp_db_path):
         original_db_path = main_module.DB_PATH
         main_module.DB_PATH = temp_db_path
         
@@ -449,7 +469,7 @@ class TestImportDataEndpoint:
                 ]
             }
             
-            response = client.post("/api/import", json=import_data)
+            response = client.post("/api/import", json=import_data, headers=import_token_headers)
             
             assert response.status_code == 200
             data = response.json()
@@ -460,12 +480,179 @@ class TestImportDataEndpoint:
         finally:
             main_module.DB_PATH = original_db_path
 
-    def test_import_data_empty_devices(self, client, reset_data_store):
+    def test_import_data_empty_devices(self, client, import_token_headers, reset_data_store):
         import_data = {"devices": []}
         
-        response = client.post("/api/import", json=import_data)
+        response = client.post("/api/import", json=import_data, headers=import_token_headers)
         
         assert response.status_code == 200
         data = response.json()
         assert data["imported_devices"] == 0
         assert data["imported_readings"] == 0
+
+    @pytest.mark.parametrize("authorization", [None, "Bearer wrong-token", "Basic test-import-token"])
+    def test_import_data_requires_bearer_token(self, client, authorization):
+        with patch.object(main_module, "IMPORT_API_TOKEN", "test-import-token"):
+            headers = {} if authorization is None else {"Authorization": authorization}
+            response = client.post("/api/import", json={"devices": []}, headers=headers)
+
+        assert response.status_code == 401
+        assert response.headers["www-authenticate"] == "Bearer"
+
+    def test_import_data_disabled_without_token(self, client, reset_data_store):
+        with patch.object(main_module, "IMPORT_API_TOKEN", ""):
+            response = client.post("/api/import", json=valid_import_payload())
+
+        assert response.status_code == 503
+        assert data_store.devices == {}
+
+    def test_import_data_authenticates_before_body_validation(self, client):
+        with patch.object(main_module, "IMPORT_API_TOKEN", "test-import-token"):
+            response = client.post("/api/import", content=b"{invalid json")
+
+        assert response.status_code == 401
+
+    @pytest.mark.parametrize(
+        "temperature_field",
+        [
+            "temperature",
+            "current_temperature",
+        ],
+    )
+    def test_import_data_rejects_infinite_temperatures(
+        self, client, import_token_headers, temperature_field
+    ):
+        payload = valid_import_payload()
+        if temperature_field == "temperature":
+            payload["devices"][0]["readings"] = [
+                {"timestamp": "2024-01-01T12:00:00Z", "temperature": 0, "humidity": 50}
+            ]
+            raw = json.dumps(payload).replace('"temperature": 0', '"temperature": 1e999')
+        else:
+            payload["devices"][0]["current_temperature"] = 0
+            raw = json.dumps(payload).replace('"current_temperature": 0', '"current_temperature": 1e999')
+
+        response = client.post(
+            "/api/import",
+            content=raw,
+            headers={**import_token_headers, "Content-Type": "application/json"},
+        )
+
+        assert response.status_code == 422
+        assert "device-001" not in data_store.devices
+
+    def test_import_data_rejects_invalid_device_ids(self, client, import_token_headers):
+        for device_id in ("dev\tice", "../x"):
+            response = client.post(
+                "/api/import",
+                json=valid_import_payload(device_id),
+                headers=import_token_headers,
+            )
+            assert response.status_code == 422
+
+        assert data_store.devices == {}
+
+    def test_import_data_rejects_out_of_range_humidity(self, client, import_token_headers):
+        payload = valid_import_payload()
+        payload["devices"][0]["current_humidity"] = 101
+
+        response = client.post("/api/import", json=payload, headers=import_token_headers)
+
+        assert response.status_code == 422
+        assert data_store.devices == {}
+
+    def test_import_data_rejects_too_many_devices(self, client, import_token_headers):
+        payload = valid_import_payload()
+        payload["devices"] *= 201
+
+        response = client.post("/api/import", json=payload, headers=import_token_headers)
+
+        assert response.status_code == 422
+        assert data_store.devices == {}
+
+    def test_import_data_rejects_body_over_limit(self, client, import_token_headers):
+        with patch.object(main_module, "IMPORT_MAX_BODY_BYTES", 1024):
+            response = client.post(
+                "/api/import",
+                content=b'{"devices": []}' + b" " * 1024,
+                headers={**import_token_headers, "Content-Type": "application/json"},
+            )
+
+        assert response.status_code == 413
+        assert data_store.devices == {}
+
+    def test_import_data_rejects_invalid_content_length(self, client, import_token_headers):
+        response = client.post(
+            "/api/import",
+            content=b'{"devices": []}',
+            headers={**import_token_headers, "Content-Length": "invalid"},
+        )
+
+        assert response.status_code == 400
+
+    def test_import_data_rejects_invalid_timestamp(self, client, import_token_headers):
+        payload = valid_import_payload()
+        payload["devices"][0]["readings"] = [
+            {"timestamp": "not-a-timestamp", "temperature": 24, "humidity": 50}
+        ]
+
+        response = client.post("/api/import", json=payload, headers=import_token_headers)
+
+        assert response.status_code == 422
+        assert data_store.devices == {}
+
+    def test_import_data_rejects_numeric_timestamp(self, client, import_token_headers):
+        payload = valid_import_payload()
+        payload["devices"][0]["readings"] = [
+            {"timestamp": 1700000000, "temperature": 24, "humidity": 50}
+        ]
+
+        response = client.post("/api/import", json=payload, headers=import_token_headers)
+
+        assert response.status_code == 422
+        assert data_store.devices == {}
+
+    async def test_import_data_parses_compact_iso_timestamp(self, client, import_token_headers, temp_db_path):
+        original_db_path = main_module.DB_PATH
+        main_module.DB_PATH = temp_db_path
+
+        try:
+            await init_database()
+            payload = valid_import_payload()
+            payload["devices"][0]["readings"] = [
+                {"timestamp": "20260101", "temperature": 24, "humidity": 50}
+            ]
+
+            response = client.post("/api/import", json=payload, headers=import_token_headers)
+
+            assert response.status_code == 200
+            readings = await main_module.get_readings_from_db("device-001", 0)
+            assert len(readings) == 1
+            assert readings[0].timestamp.date().isoformat() == "2026-01-01"
+        finally:
+            main_module.DB_PATH = original_db_path
+
+    async def test_import_data_parses_aware_timestamps_and_round_trips_readings(
+        self, client, import_token_headers, temp_db_path
+    ):
+        original_db_path = main_module.DB_PATH
+        main_module.DB_PATH = temp_db_path
+
+        try:
+            await init_database()
+            payload = valid_import_payload()
+            payload["devices"][0]["last_updated"] = "2024-01-01T12:00:00Z"
+            payload["devices"][0]["readings"] = [
+                {"timestamp": "2024-01-01T12:00:00Z", "temperature": 24, "humidity": 50}
+            ]
+
+            response = client.post("/api/import", json=payload, headers=import_token_headers)
+
+            assert response.status_code == 200
+            assert data_store.devices["device-001"].last_updated.utcoffset().total_seconds() == 0
+
+            readings = await main_module.get_readings_from_db("device-001", 0)
+            assert len(readings) == 1
+            assert readings[0].timestamp.isoformat() == "2024-01-01T12:00:00+00:00"
+        finally:
+            main_module.DB_PATH = original_db_path
