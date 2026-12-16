@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from pydantic import ValidationError
@@ -176,6 +176,32 @@ class TestImportReadingData:
         )
         assert reading.battery is None
 
+    @pytest.mark.parametrize(
+        "overrides",
+        [
+            {"timestamp": "not-a-timestamp"},
+            {"temperature": 1000},
+            {"humidity": 101},
+            {"battery": 101},
+        ],
+    )
+    def test_import_reading_data_rejects_invalid_values(self, overrides):
+        values = {
+            "timestamp": "2024-01-01T12:00:00Z",
+            "temperature": 25,
+            "humidity": 60,
+        }
+        values.update(overrides)
+
+        with pytest.raises(ValidationError):
+            ImportReadingData(**values)
+
+    def test_import_reading_data_rejects_future_timestamp(self):
+        timestamp = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
+
+        with pytest.raises(ValidationError):
+            ImportReadingData(timestamp=timestamp, temperature=25, humidity=60)
+
 
 class TestImportDeviceData:
     def test_import_device_data_minimal(self):
@@ -203,11 +229,63 @@ class TestImportDeviceData:
         assert len(device.readings) == 1
         assert device.readings[0].temperature == 25.5
 
+    @pytest.mark.parametrize(
+        "overrides",
+        [
+            {"device_id": "../x"},
+            {"device_name": ""},
+            {"device_name": "x" * 129},
+            {"device_type": "x" * 65},
+            {"hub_device_id": "../x"},
+            {"current_temperature": 1000},
+            {"current_humidity": 101},
+            {"battery": 101},
+            {"last_updated": "not-a-timestamp"},
+        ],
+    )
+    def test_import_device_data_rejects_invalid_values(self, overrides):
+        values = {
+            "device_id": "test-001",
+            "device_name": "Test Meter",
+            "device_type": "Meter",
+        }
+        values.update(overrides)
+
+        with pytest.raises(ValidationError):
+            ImportDeviceData(**values)
+
+    def test_import_device_data_rejects_too_many_readings(self):
+        readings = [
+            {
+                "timestamp": "2024-01-01T12:00:00Z",
+                "temperature": 25,
+                "humidity": 60,
+            }
+        ] * 10001
+
+        with pytest.raises(ValidationError):
+            ImportDeviceData(
+                device_id="test-001",
+                device_name="Test Meter",
+                device_type="Meter",
+                readings=readings,
+            )
+
 
 class TestImportData:
     def test_import_data_empty_devices(self):
         data = ImportData(devices=[])
         assert data.devices == []
+
+    def test_import_data_rejects_too_many_devices(self):
+        device = {
+            "device_id": "test-001",
+            "device_name": "Test Meter",
+            "device_type": "Meter",
+        }
+
+        with pytest.raises(ValidationError):
+            ImportData(devices=[device] * 101)
 
     def test_import_data_with_devices(self):
         data = ImportData(

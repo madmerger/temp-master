@@ -69,6 +69,7 @@ A fullstack web dashboard to monitor temperature readings from SwitchBot Meter d
 - `GET /api/meters/{device_id}/history` - Returns temperature history with time_scale parameter
 - `POST /api/meters/refresh` - Triggers immediate data collection
 - `GET /api/status` - Returns backend status and configuration
+- `POST /api/import` - Imports devices and readings; requires `Authorization: Bearer <token>` using `IMPORT_API_TOKEN`. An empty token disables the endpoint. The request limit is 5 MiB, with up to 100 devices and 10,000 readings per device. On Fly.io, configure the token with `fly secrets set IMPORT_API_TOKEN=...`.
 
 ## Notes
 
