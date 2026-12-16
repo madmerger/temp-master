@@ -692,3 +692,36 @@ class TestImportDataEndpoint:
         )
 
         await _assert_rejected_import_without_side_effects(response, 422)
+
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("current_temperature", "NaN"),
+            ("current_temperature", "Infinity"),
+            ("current_temperature", "1e400"),
+            ("reading_temperature", "NaN"),
+            ("reading_temperature", "Infinity"),
+            ("reading_temperature", "1e400"),
+        ],
+    )
+    async def test_import_rejects_non_finite_temperatures(
+        self, client, reset_data_store, import_token, field, value
+    ):
+        if field == "current_temperature":
+            device_values = f'"current_temperature":{value},"readings":[]'
+        else:
+            device_values = (
+                '"readings":[{"timestamp":"2024-01-01T12:00:00Z",'
+                f'"temperature":{value},"humidity":60}]'
+            )
+        body = (
+            '{"devices":[{"device_id":"device-001","device_name":"Imported Meter",'
+            f'"device_type":"Meter",{device_values}' + "}]}"
+        )
+        response = client.post(
+            "/api/import",
+            content=body.encode(),
+            headers={**import_token, "Content-Type": "application/json"},
+        )
+
+        await _assert_rejected_import_without_side_effects(response, 422)

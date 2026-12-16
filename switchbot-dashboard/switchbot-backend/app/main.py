@@ -906,7 +906,7 @@ async def import_data(request: Request):
     try:
         data = ImportData.model_validate_json(body)
     except ValidationError as error:
-        raise RequestValidationError(error.errors())
+        raise RequestValidationError(error.errors(include_input=False))
 
     devices = []
     readings = []
