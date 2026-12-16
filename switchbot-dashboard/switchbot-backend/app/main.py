@@ -17,10 +17,12 @@ from dotenv import load_dotenv
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
 from starlette.background import BackgroundTask
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.alerts import post_error_alert
 
@@ -602,6 +604,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=["Content-Disposition", "X-Request-ID"],
 )
 
 _background_tasks: set = set()
@@ -829,6 +832,7 @@ async def backup_database():
         raise HTTPException(status_code=404, detail="Database file not found")
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
     filename = f"switchbot_backup_{timestamp}.db"
+    os.makedirs(BACKUP_DIR, exist_ok=True)
     snapshot_path = os.path.join(BACKUP_DIR, filename)
     async with aiosqlite.connect(DB_PATH) as src, aiosqlite.connect(snapshot_path) as dst:
         await src.backup(dst)
@@ -836,17 +840,22 @@ async def backup_database():
                         background=BackgroundTask(os.remove, snapshot_path))
 
 
-# Serve frontend static files if the static directory exists.
-# Layout under static/:
-#   index.html              -> frontend served at "/"
-STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
-if STATIC_DIR.is_dir():
-    @app.get("/{full_path:path}")
-    async def serve_spa(request: Request, full_path: str):
-        """Serve the frontend at root."""
-        file_path = (STATIC_DIR / full_path).resolve()
-        if not file_path.is_relative_to(STATIC_DIR.resolve()):
-            return FileResponse(STATIC_DIR / "index.html")
-        if full_path and file_path.is_file():
-            return FileResponse(file_path)
-        return FileResponse(STATIC_DIR / "index.html")
+FRONTEND_DIST = Path(__file__).resolve().parents[2] / "switchbot-frontend" / "dist"
+
+
+@app.exception_handler(404)
+async def serve_spa(request: Request, exc: StarletteHTTPException):
+    path = request.url.path
+    if request.method not in {"GET", "HEAD"} or path == "/api" or path.startswith("/api/"):
+        return await http_exception_handler(request, exc)
+
+    index = FRONTEND_DIST / "index.html"
+    if not index.is_file():
+        return await http_exception_handler(request, exc)
+
+    file_path = (FRONTEND_DIST / path.lstrip("/")).resolve()
+    if file_path.is_relative_to(FRONTEND_DIST.resolve()) and file_path.is_file():
+        return FileResponse(file_path)
+    if path == "/assets" or path.startswith("/assets/"):
+        return await http_exception_handler(request, exc)
+    return FileResponse(index)
