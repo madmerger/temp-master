@@ -11,7 +11,7 @@ import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Optional
+from typing import Any, Optional
 
 import aiosqlite
 import httpx
@@ -22,7 +22,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator
 from starlette.background import BackgroundTask
 
 from app.alerts import post_error_alert
@@ -764,14 +764,25 @@ async def get_latency_stats_endpoint(
     return stats
 
 
-class ImportReadingData(BaseModel):
+class ImportTimestampModel(BaseModel):
+    @field_validator("timestamp", "last_updated", mode="before", check_fields=False)
+    @classmethod
+    def parse_import_datetime(cls, value: Any) -> Any:
+        if value is None or isinstance(value, datetime):
+            return value
+        if isinstance(value, str):
+            return datetime.fromisoformat(value.replace("Z", "+00:00"))
+        raise ValueError("must be an ISO 8601 string")
+
+
+class ImportReadingData(ImportTimestampModel):
     timestamp: datetime
     temperature: float = Field(allow_inf_nan=False, ge=-100, le=150)
     humidity: int = Field(ge=0, le=100)
     battery: Optional[int] = Field(default=None, ge=0, le=100)
 
 
-class ImportDeviceData(BaseModel):
+class ImportDeviceData(ImportTimestampModel):
     device_id: str = Field(pattern=DEVICE_ID_PATTERN)
     device_name: str = Field(min_length=1, max_length=100)
     device_type: str = Field(min_length=1, max_length=50)

@@ -601,6 +601,37 @@ class TestImportDataEndpoint:
         assert response.status_code == 422
         assert data_store.devices == {}
 
+    def test_import_data_rejects_numeric_timestamp(self, client, import_token_headers):
+        payload = valid_import_payload()
+        payload["devices"][0]["readings"] = [
+            {"timestamp": 1700000000, "temperature": 24, "humidity": 50}
+        ]
+
+        response = client.post("/api/import", json=payload, headers=import_token_headers)
+
+        assert response.status_code == 422
+        assert data_store.devices == {}
+
+    async def test_import_data_parses_compact_iso_timestamp(self, client, import_token_headers, temp_db_path):
+        original_db_path = main_module.DB_PATH
+        main_module.DB_PATH = temp_db_path
+
+        try:
+            await init_database()
+            payload = valid_import_payload()
+            payload["devices"][0]["readings"] = [
+                {"timestamp": "20260101", "temperature": 24, "humidity": 50}
+            ]
+
+            response = client.post("/api/import", json=payload, headers=import_token_headers)
+
+            assert response.status_code == 200
+            readings = await main_module.get_readings_from_db("device-001", 0)
+            assert len(readings) == 1
+            assert readings[0].timestamp.date().isoformat() == "2026-01-01"
+        finally:
+            main_module.DB_PATH = original_db_path
+
     async def test_import_data_parses_aware_timestamps_and_round_trips_readings(
         self, client, import_token_headers, temp_db_path
     ):
