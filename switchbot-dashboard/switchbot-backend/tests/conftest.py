@@ -152,6 +152,12 @@ def client(reset_data_store) -> TestClient:
 
 
 @pytest.fixture
+def import_token():
+    with patch("app.main.IMPORT_API_TOKEN", "test-import-token"):
+        yield {"Authorization": "Bearer test-import-token"}
+
+
+@pytest.fixture
 def mock_switchbot_credentials():
     with patch("app.main.SWITCHBOT_TOKEN", "test-token"), \
          patch("app.main.SWITCHBOT_SECRET", "test-secret"):

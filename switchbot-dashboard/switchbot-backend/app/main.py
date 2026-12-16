@@ -7,7 +7,7 @@ import os
 import time
 import uuid
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Optional
 
@@ -16,10 +16,12 @@ import httpx
 from dotenv import load_dotenv
 from pathlib import Path
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
-from pydantic import BaseModel
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from pydantic import BaseModel, Field, ValidationError, field_validator
 from starlette.background import BackgroundTask
 
 from app.alerts import post_error_alert
@@ -38,10 +40,26 @@ DB_PATH = os.getenv("DB_PATH", "/data/app.db" if os.path.exists("/data") else "a
 SWITCHBOT_API_BASE = "https://api.switch-bot.com/v1.1"
 SWITCHBOT_TOKEN = os.getenv("SWITCHBOT_TOKEN", "")
 SWITCHBOT_SECRET = os.getenv("SWITCHBOT_SECRET", "")
+IMPORT_API_TOKEN = os.getenv("IMPORT_API_TOKEN", "")
+IMPORT_MAX_BODY_BYTES = int(os.getenv("IMPORT_MAX_BODY_BYTES", str(5 * 1024 * 1024)))
+MAX_IMPORT_DEVICES = 100
+MAX_IMPORT_READINGS_PER_DEVICE = 10000
+DEVICE_ID_PATTERN = r"^[A-Za-z0-9_-]{1,64}$"
+import_bearer = HTTPBearer(auto_error=False)
 
 DATA_COLLECTION_INTERVAL = 3600
 RATE_LIMIT_BACKOFF_BASE = 60
 MAX_BACKOFF = 600
+
+DEVICE_INSERT_SQL = """
+    INSERT OR REPLACE INTO devices
+    (device_id, device_name, device_type, hub_device_id, current_temperature, current_humidity, battery, last_updated)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+"""
+READING_INSERT_SQL = """
+    INSERT OR IGNORE INTO readings (device_id, timestamp, temperature, humidity, battery)
+    VALUES (?, ?, ?, ?, ?)
+"""
 
 METER_DEVICE_TYPES = ["Meter", "MeterPlus", "WoIOSensor", "Meter Plus (JP)", "Meter Pro", "Meter Pro CO2", "Hub 2"]
 
@@ -129,6 +147,16 @@ async def init_database():
             ON readings(device_id, timestamp)
         """)
         await db.execute("""
+            DELETE FROM readings
+            WHERE id NOT IN (
+                SELECT MIN(id) FROM readings GROUP BY device_id, timestamp
+            )
+        """)
+        await db.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_readings_device_timestamp_unique
+            ON readings(device_id, timestamp)
+        """)
+        await db.execute("""
             CREATE TABLE IF NOT EXISTS latency_logs (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 endpoint TEXT NOT NULL,
@@ -175,11 +203,7 @@ async def load_devices_from_db():
 async def save_device_to_db(device: MeterDevice):
     """Save or update a device in the database."""
     async with aiosqlite.connect(DB_PATH) as db:
-        await db.execute("""
-            INSERT OR REPLACE INTO devices 
-            (device_id, device_name, device_type, hub_device_id, current_temperature, current_humidity, battery, last_updated)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
+        await db.execute(DEVICE_INSERT_SQL, (
             device.device_id,
             device.device_name,
             device.device_type,
@@ -195,10 +219,7 @@ async def save_device_to_db(device: MeterDevice):
 async def save_reading_to_db(device_id: str, reading: MeterReading):
     """Save a reading to the database."""
     async with aiosqlite.connect(DB_PATH) as db:
-        await db.execute("""
-            INSERT INTO readings (device_id, timestamp, temperature, humidity, battery)
-            VALUES (?, ?, ?, ?, ?)
-        """, (
+        await db.execute(READING_INSERT_SQL, (
             device_id,
             reading.timestamp.isoformat(),
             reading.temperature,
@@ -206,6 +227,47 @@ async def save_reading_to_db(device_id: str, reading: MeterReading):
             reading.battery,
         ))
         await db.commit()
+
+
+async def import_devices_to_db(
+    devices: list[MeterDevice],
+    readings: list[tuple[str, MeterReading]],
+) -> int:
+    """Atomically import devices and readings, returning newly inserted readings."""
+    async with aiosqlite.connect(DB_PATH) as db:
+        await db.executemany(
+            DEVICE_INSERT_SQL,
+            [
+                (
+                    device.device_id,
+                    device.device_name,
+                    device.device_type,
+                    device.hub_device_id,
+                    device.current_temperature,
+                    device.current_humidity,
+                    device.battery,
+                    device.last_updated.isoformat() if device.last_updated else None,
+                )
+                for device in devices
+            ],
+        )
+        readings_before = db.total_changes
+        await db.executemany(
+            READING_INSERT_SQL,
+            [
+                (
+                    device_id,
+                    reading.timestamp.isoformat(),
+                    reading.temperature,
+                    reading.humidity,
+                    reading.battery,
+                )
+                for device_id, reading in readings
+            ],
+        )
+        imported_readings = db.total_changes - readings_before
+        await db.commit()
+    return imported_readings
 
 
 async def get_readings_from_db(device_id: str, cutoff_timestamp: float) -> list[MeterReading]:
@@ -752,37 +814,103 @@ async def get_latency_stats_endpoint(
     return stats
 
 
+def _parse_import_timestamp(value: str) -> datetime:
+    timestamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if timestamp.tzinfo is None:
+        timestamp = timestamp.replace(tzinfo=timezone.utc)
+    return timestamp
+
+
+def _validate_import_timestamp(value: str) -> str:
+    timestamp = _parse_import_timestamp(value)
+    if timestamp > datetime.now(timezone.utc) + timedelta(minutes=5):
+        raise ValueError("timestamp must not be in the future")
+    return value
+
+
 class ImportReadingData(BaseModel):
-    timestamp: str
-    temperature: float
-    humidity: int
-    battery: Optional[int] = None
+    timestamp: str = Field(max_length=40)
+    temperature: float = Field(ge=-50, le=100, allow_inf_nan=False)
+    humidity: int = Field(ge=0, le=100)
+    battery: Optional[int] = Field(default=None, ge=0, le=100)
+
+    @field_validator("timestamp")
+    @classmethod
+    def validate_timestamp(cls, value: str) -> str:
+        return _validate_import_timestamp(value)
 
 
 class ImportDeviceData(BaseModel):
-    device_id: str
-    device_name: str
-    device_type: str
-    hub_device_id: Optional[str] = None
-    current_temperature: Optional[float] = None
-    current_humidity: Optional[int] = None
-    battery: Optional[int] = None
-    last_updated: Optional[str] = None
-    readings: list[ImportReadingData] = []
+    device_id: str = Field(pattern=DEVICE_ID_PATTERN)
+    device_name: str = Field(min_length=1, max_length=128)
+    device_type: str = Field(min_length=1, max_length=64)
+    hub_device_id: Optional[str] = Field(default=None, pattern=DEVICE_ID_PATTERN)
+    current_temperature: Optional[float] = Field(default=None, ge=-50, le=100, allow_inf_nan=False)
+    current_humidity: Optional[int] = Field(default=None, ge=0, le=100)
+    battery: Optional[int] = Field(default=None, ge=0, le=100)
+    last_updated: Optional[str] = Field(default=None, max_length=40)
+    readings: list[ImportReadingData] = Field(
+        default_factory=list,
+        max_length=MAX_IMPORT_READINGS_PER_DEVICE,
+    )
+
+    @field_validator("last_updated")
+    @classmethod
+    def validate_last_updated(cls, value: Optional[str]) -> Optional[str]:
+        return _validate_import_timestamp(value) if value is not None else None
 
 
 class ImportData(BaseModel):
-    devices: list[ImportDeviceData]
+    devices: list[ImportDeviceData] = Field(max_length=MAX_IMPORT_DEVICES)
 
 
-@app.post("/api/import")
-async def import_data(data: ImportData):
+async def require_import_token(
+    credentials: Optional[HTTPAuthorizationCredentials] = Depends(import_bearer),
+) -> None:
+    if not IMPORT_API_TOKEN:
+        raise HTTPException(status_code=403, detail="Import endpoint is disabled")
+    if credentials is None or not hmac.compare_digest(
+        credentials.credentials.encode(),
+        IMPORT_API_TOKEN.encode(),
+    ):
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or missing import token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+
+async def _read_body_limited(request: Request, limit: int) -> bytes:
+    content_length = request.headers.get("content-length")
+    if content_length is not None:
+        try:
+            if int(content_length) > limit:
+                raise HTTPException(status_code=413, detail="Request body too large")
+        except ValueError:
+            raise HTTPException(status_code=413, detail="Request body too large")
+
+    chunks = []
+    total_bytes = 0
+    async for chunk in request.stream():
+        total_bytes += len(chunk)
+        if total_bytes > limit:
+            raise HTTPException(status_code=413, detail="Request body too large")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+@app.post("/api/import", dependencies=[Depends(require_import_token)])
+async def import_data(request: Request):
     """Import historical data from another backend instance."""
-    imported_devices = 0
-    imported_readings = 0
-    
+    body = await _read_body_limited(request, IMPORT_MAX_BODY_BYTES)
+    try:
+        data = ImportData.model_validate_json(body)
+    except ValidationError as error:
+        raise RequestValidationError(error.errors(include_input=False))
+
+    devices = []
+    readings = []
     for device_data in data.devices:
-        # Create or update device
         device = MeterDevice(
             device_id=device_data.device_id,
             device_name=device_data.device_name,
@@ -791,30 +919,31 @@ async def import_data(data: ImportData):
             current_temperature=device_data.current_temperature,
             current_humidity=device_data.current_humidity,
             battery=device_data.battery,
-            last_updated=datetime.fromisoformat(device_data.last_updated.replace('Z', '+00:00')) if device_data.last_updated else None,
+            last_updated=(
+                _parse_import_timestamp(device_data.last_updated)
+                if device_data.last_updated
+                else None
+            ),
         )
-        
-        data_store.devices[device.device_id] = device
-        if device.device_id not in data_store.history:
-            data_store.history[device.device_id] = []
-        
-        await save_device_to_db(device)
-        imported_devices += 1
-        
-        # Import readings
+        devices.append(device)
         for reading_data in device_data.readings:
             reading = MeterReading(
-                timestamp=datetime.fromisoformat(reading_data.timestamp.replace('Z', '+00:00')),
+                timestamp=_parse_import_timestamp(reading_data.timestamp),
                 temperature=reading_data.temperature,
                 humidity=reading_data.humidity,
                 battery=reading_data.battery,
             )
-            await save_reading_to_db(device.device_id, reading)
-            imported_readings += 1
-    
+            readings.append((device.device_id, reading))
+
+    imported_readings = await import_devices_to_db(devices, readings)
+
+    for device in devices:
+        data_store.devices[device.device_id] = device
+        data_store.history.setdefault(device.device_id, [])
+
     return {
         "status": "ok",
-        "imported_devices": imported_devices,
+        "imported_devices": len(devices),
         "imported_readings": imported_readings,
     }
 

@@ -60,6 +60,47 @@ class TestInitDatabase:
         finally:
             main_module.DB_PATH = original_db_path
 
+    async def test_init_database_deduplicates_readings_before_unique_index(self, temp_db_path):
+        original_db_path = main_module.DB_PATH
+        main_module.DB_PATH = temp_db_path
+
+        try:
+            async with aiosqlite.connect(temp_db_path) as db:
+                await db.execute("""
+                    CREATE TABLE readings (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        device_id TEXT NOT NULL,
+                        timestamp TEXT NOT NULL,
+                        temperature REAL NOT NULL,
+                        humidity INTEGER NOT NULL,
+                        battery INTEGER
+                    )
+                """)
+                await db.executemany(
+                    """
+                    INSERT INTO readings (device_id, timestamp, temperature, humidity)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    [
+                        ("device-001", "2024-01-01T12:00:00+00:00", 20.0, 50),
+                        ("device-001", "2024-01-01T12:00:00+00:00", 21.0, 51),
+                    ],
+                )
+                await db.commit()
+
+            await init_database()
+
+            async with aiosqlite.connect(temp_db_path) as db:
+                async with db.execute("SELECT COUNT(*) FROM readings") as cursor:
+                    assert (await cursor.fetchone())[0] == 1
+                async with db.execute(
+                    "SELECT name FROM sqlite_master WHERE type='index' "
+                    "AND name='idx_readings_device_timestamp_unique'"
+                ) as cursor:
+                    assert (await cursor.fetchone())[0] == "idx_readings_device_timestamp_unique"
+        finally:
+            main_module.DB_PATH = original_db_path
+
     async def test_init_database_sets_initialized_flag(self, temp_db_path):
         original_db_path = main_module.DB_PATH
         original_initialized = data_store.db_initialized
@@ -253,6 +294,29 @@ class TestSaveReadingToDb:
                 )
                 result = await cursor.fetchone()
                 assert result[0] == 5
+        finally:
+            main_module.DB_PATH = original_db_path
+
+    async def test_save_duplicate_reading_is_ignored(self, temp_db_path):
+        original_db_path = main_module.DB_PATH
+        main_module.DB_PATH = temp_db_path
+
+        try:
+            await init_database()
+            reading = MeterReading(
+                timestamp=datetime(2024, 1, 1, 12, 0, tzinfo=timezone.utc),
+                temperature=25.5,
+                humidity=60,
+            )
+
+            await save_reading_to_db("test-001", reading)
+            await save_reading_to_db("test-001", reading)
+
+            async with aiosqlite.connect(temp_db_path) as db:
+                async with db.execute(
+                    "SELECT COUNT(*) FROM readings WHERE device_id = ?", ("test-001",)
+                ) as cursor:
+                    assert (await cursor.fetchone())[0] == 1
         finally:
             main_module.DB_PATH = original_db_path
 
