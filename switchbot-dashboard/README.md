@@ -70,6 +70,8 @@ docker run --rm -p 8000:8000 -v temp-master-data:/data temp-master-dashboard
 
 The Node build stage runs `npm ci` and `npm run build`; the Python runtime serves both the API and the production frontend at http://localhost:8000. For a separate API origin, pass `--build-arg VITE_API_URL=https://api.example.com` to `docker build`. To enable live collection, pass the backend credentials at runtime (e.g. `docker run --env-file switchbot-backend/.env …`).
 
+The Fly.io deployment for `temp-master` sets the `VITE_API_URL` build arg in `fly.toml` to `https://snakeroom.fly.dev`, preserving its existing production data source. Local development and plain Docker builds still use the page's origin by default.
+
 ## Theme
 
 Use **Light**, **Dark**, or **System** in the header. System is the default and follows the device's color-scheme preference. Backgrounds, cards, notices, and chart colors update immediately; the chosen setting persists in the browser's local storage for that origin.
