@@ -712,7 +712,7 @@ class TestImportDataEndpoint:
         else:
             device_values = (
                 '"readings":[{"timestamp":"2024-01-01T12:00:00Z",'
-                f'"temperature":{value},"humidity":60}]'
+                '"temperature":' + value + ',"humidity":60}]'
             )
         body = (
             '{"devices":[{"device_id":"device-001","device_name":"Imported Meter",'
