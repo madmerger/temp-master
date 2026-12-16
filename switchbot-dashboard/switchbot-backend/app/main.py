@@ -910,7 +910,6 @@ async def import_data(request: Request):
 
     devices = []
     readings = []
-    readings_by_device: dict[str, list[MeterReading]] = {}
     for device_data in data.devices:
         device = MeterDevice(
             device_id=device_data.device_id,
@@ -927,7 +926,6 @@ async def import_data(request: Request):
             ),
         )
         devices.append(device)
-        device_readings = readings_by_device.setdefault(device.device_id, [])
         for reading_data in device_data.readings:
             reading = MeterReading(
                 timestamp=_parse_import_timestamp(reading_data.timestamp),
@@ -936,18 +934,12 @@ async def import_data(request: Request):
                 battery=reading_data.battery,
             )
             readings.append((device.device_id, reading))
-            device_readings.append(reading)
 
     imported_readings = await import_devices_to_db(devices, readings)
 
     for device in devices:
         data_store.devices[device.device_id] = device
-        history = data_store.history.setdefault(device.device_id, [])
-        existing_timestamps = {reading.timestamp for reading in history}
-        for reading in readings_by_device[device.device_id]:
-            if reading.timestamp not in existing_timestamps:
-                history.append(reading)
-                existing_timestamps.add(reading.timestamp)
+        data_store.history.setdefault(device.device_id, [])
 
     return {
         "status": "ok",

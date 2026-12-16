@@ -448,6 +448,7 @@ class TestImportDataEndpoint:
             data = response.json()
             assert data["imported_devices"] == 1
             assert data["imported_readings"] == 2
+            assert data_store.history["device-001"] == []
         finally:
             main_module.DB_PATH = original_db_path
 
@@ -636,7 +637,7 @@ class TestImportDataEndpoint:
         assert first_response.json()["imported_readings"] == 1
         assert second_response.status_code == 200
         assert second_response.json()["imported_readings"] == 0
-        assert len(data_store.history["device-001"]) == 1
+        assert data_store.history["device-001"] == []
         async with aiosqlite.connect(main_module.DB_PATH) as db:
             async with db.execute("SELECT COUNT(*) FROM readings") as cursor:
                 assert (await cursor.fetchone())[0] == 1
