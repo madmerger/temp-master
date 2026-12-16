@@ -29,8 +29,8 @@ interface HistoryResponse {
 const apiBase = import.meta.env.VITE_API_URL?.trim().replace(/\/+$/, '') ?? '';
 export const POLL_INTERVAL = 30_000;
 
-async function request(path: string, init?: RequestInit) {
-  const response = await fetch(`${apiBase}${path}`, init);
+async function request(url: string, init?: RequestInit) {
+  const response = await fetch(url, init);
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     const detail = typeof body?.detail === 'string' ? `: ${body.detail}` : '';
@@ -41,7 +41,7 @@ async function request(path: string, init?: RequestInit) {
 }
 
 async function getJson<T>(path: string, signal: AbortSignal): Promise<T> {
-  return (await request(path, { signal })).json();
+  return (await request(`${apiBase}${path}`, { signal })).json();
 }
 
 export const getMeters = (signal: AbortSignal) =>
@@ -51,7 +51,7 @@ export const getStatus = (signal: AbortSignal) =>
 export const getHistory = (deviceId: string, timeScale: TimeScale, signal: AbortSignal) =>
   getJson<HistoryResponse>(`/api/meters/${encodeURIComponent(deviceId)}/history?time_scale=${timeScale}`, signal);
 export async function refreshMeters() {
-  await request('/api/meters/refresh', { method: 'POST' });
+  await request(`${apiBase}/api/meters/refresh`, { method: 'POST' });
 }
 
 export async function downloadBackup() {

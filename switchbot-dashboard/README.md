@@ -27,7 +27,7 @@ Open http://localhost:5173. Vite proxies `/api` to FastAPI on `http://127.0.0.1:
 
 | Variable | Where | Behavior |
 | --- | --- | --- |
-| `VITE_API_URL` | Frontend build or `switchbot-frontend/.env.local` | Optional API origin, e.g. `https://api.example.com` (omit `/api`). Empty or unset uses the page's origin. Vite embeds the value at build time; it is not a secret or a container runtime setting. |
+| `VITE_API_URL` | Frontend build or `switchbot-frontend/.env.local` | Optional API origin for meter data, status, and refresh, e.g. `https://api.example.com` (omit `/api`). Empty or unset uses the page's origin. Vite embeds the value at build time; it is not a secret or a container runtime setting. |
 | `SWITCHBOT_TOKEN`, `SWITCHBOT_SECRET` | Backend environment or `switchbot-backend/.env` | Enable collection from the SwitchBot API. Stored/imported data remains readable without credentials. |
 | `DB_PATH` | Backend runtime | SQLite file; defaults to `/data/app.db` if `/data` exists, otherwise `app.db` in the backend working directory. |
 | `BACKUP_DIR` | Backend runtime | Directory for temporary SQLite backup snapshots; defaults to `backups/` beside the database. |
@@ -82,6 +82,6 @@ Use **Light**, **Dark**, or **System** in the header. System is the default and 
 - `GET /api/status` — configuration, meter count, and rate-limit backoff.
 - `GET /api/meters/{device_id}/history?time_scale=day` — SQLite readings for the selected range.
 - `POST /api/meters/refresh` — trigger SwitchBot collection.
-- `GET /api/backup` — download a consistent SQLite snapshot.
+- `GET /api/backup` — download a consistent SQLite snapshot from the page's origin, regardless of `VITE_API_URL`.
 
 Frontend: `npm test`, `npm run lint`, and `npm run typecheck` in `switchbot-frontend`. Backend: `poetry run pytest` in `switchbot-backend`.
