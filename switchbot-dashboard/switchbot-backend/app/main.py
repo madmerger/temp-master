@@ -818,7 +818,7 @@ def _parse_import_timestamp(value: str) -> datetime:
     timestamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
     if timestamp.tzinfo is None:
         timestamp = timestamp.replace(tzinfo=timezone.utc)
-    return timestamp.astimezone(timezone.utc)
+    return timestamp
 
 
 def _validate_import_timestamp(value: str) -> str:

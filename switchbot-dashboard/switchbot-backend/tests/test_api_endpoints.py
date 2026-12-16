@@ -642,6 +642,38 @@ class TestImportDataEndpoint:
             async with db.execute("SELECT COUNT(*) FROM readings") as cursor:
                 assert (await cursor.fetchone())[0] == 1
 
+    async def test_import_preserves_timestamp_offset_when_deduplicating(
+        self, client, reset_data_store, import_token
+    ):
+        timestamp = "2024-01-01T21:00:00+09:00"
+        await save_reading_to_db(
+            "device-001",
+            MeterReading(
+                timestamp=datetime.fromisoformat(timestamp),
+                temperature=25,
+                humidity=60,
+            ),
+        )
+        response = client.post(
+            "/api/import",
+            json=_valid_import_payload(
+                readings=[
+                    {
+                        "timestamp": timestamp,
+                        "temperature": 25,
+                        "humidity": 60,
+                    }
+                ]
+            ),
+            headers=import_token,
+        )
+
+        assert response.status_code == 200
+        assert response.json()["imported_readings"] == 0
+        async with aiosqlite.connect(main_module.DB_PATH) as db:
+            async with db.execute("SELECT COUNT(*) FROM readings") as cursor:
+                assert (await cursor.fetchone())[0] == 1
+
     async def test_import_rejects_invalid_timestamp(
         self, client, reset_data_store, import_token
     ):
