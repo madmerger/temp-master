@@ -154,6 +154,19 @@ class TestPostErrorAlert:
 
 
 class TestBackupEndpoint:
+    def test_backup_creates_snapshot_directory(self, client, tmp_path, monkeypatch):
+        backup_dir = tmp_path / "backups"
+        monkeypatch.setattr(main_module, "BACKUP_DIR", str(backup_dir))
+
+        response = client.get("/api/backup", headers={"Origin": "https://dashboard.example.com"})
+
+        assert response.status_code == 200
+        assert response.content.startswith(b"SQLite format 3\x00")
+        assert "attachment" in response.headers["Content-Disposition"]
+        assert "Content-Disposition" in response.headers["Access-Control-Expose-Headers"]
+        assert backup_dir.is_dir()
+        assert not list(backup_dir.iterdir())
+
     def test_backup_404_when_db_missing(self, reset_data_store):
         original = main_module.DB_PATH
         main_module.DB_PATH = "/nonexistent/path/missing.db"

@@ -1,6 +1,14 @@
-# Build and run backend (serves frontend static files)
+FROM node:24-slim AS frontend
+WORKDIR /frontend
+COPY switchbot-frontend/package.json switchbot-frontend/package-lock.json ./
+RUN npm ci
+COPY switchbot-frontend/index.html switchbot-frontend/tsconfig*.json switchbot-frontend/vite.config.ts ./
+COPY switchbot-frontend/src/ ./src/
+ARG VITE_API_URL=""
+RUN npm run build
+
 FROM python:3.12-slim
-WORKDIR /app
+WORKDIR /app/switchbot-backend
 
 # Install poetry
 RUN pip install poetry
@@ -14,8 +22,7 @@ RUN poetry config virtualenvs.create true && \
 # Copy backend application code
 COPY switchbot-backend/app/ ./app/
 
-# Copy frontend to root: served at /
-COPY switchbot-frontend/ ./static/
+COPY --from=frontend /frontend/dist/ /app/switchbot-frontend/dist/
 
 EXPOSE 8000
 
